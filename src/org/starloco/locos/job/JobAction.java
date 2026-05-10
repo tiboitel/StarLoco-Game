@@ -83,8 +83,21 @@ public class JobAction {
         this.jobCraft = jobCraft;
     }
 
+
+    public void bindCraftContext(Player player, JobStat jobStat) {
+        this.player = player;
+        this.SM = jobStat;
+    }
+
     public void startCraft(Player P) {
+        if (P == null) {
+            this.logCraftReturn("startCraft aborted: player is null");
+            return;
+        }
+        this.bindCraftContext(P, P.getMetierBySkill(this.id));
+        this.logCraftDebug("startCraft enter");
         this.jobCraft = new JobCraft(this, P);
+        this.logCraftDebug("startCraft exit");
     }
 
     private int addCraftObject(Player player, GameObject newObj) {
@@ -149,6 +162,11 @@ public class JobAction {
         this.lastCraft.clear();
         this.oldJobCraft = null;
         this.jobCraft = null;
+        this.SM = null;
+        this.player = null;
+        this.broke = false;
+        this.broken = false;
+        this.isRepeat = false;
     }
 
     public boolean craftPublicMode(Player crafter, Player receiver, Map<Player, ArrayList<Couple<Integer, Integer>>> list) {
@@ -276,160 +294,264 @@ public class JobAction {
                 || this.id == 118 || this.id == 119 || this.id == 120 || (this.id >= 163 && this.id <= 169);
     }
 
+
+    private JobStat resolveJobStat() {
+        if (this.player == null) {
+            return this.SM;
+        }
+        JobStat resolved = this.player.getMetierBySkill(this.id);
+        this.SM = resolved;
+        return resolved;
+    }
+
+    private String debugPlayer(Player p) {
+        return p == null ? "null" : p.getName() + "(" + p.getId() + ")";
+    }
+
+    private String debugSm(JobStat sm) {
+        if (sm == null) return "null";
+        if (sm.getTemplate() == null) return "template-null";
+        return sm.getTemplate().getId() + "/lvl=" + sm.get_lvl();
+    }
+
+    private String craftDebugState() {
+        return "skillId=" + this.id
+                + ", player=" + this.debugPlayer(this.player)
+                + ", SM=" + this.debugSm(this.SM)
+                + ", jobCraft=" + (this.jobCraft != null)
+                + ", oldJobCraft=" + (this.oldJobCraft != null)
+                + ", ingredients=" + this.ingredients;
+    }
+
+    private void logCraftDebug(String msg) {
+        World.world.logger.info("[CRAFT_DEBUG] " + msg + " | " + this.craftDebugState());
+    }
+
+    private void logCraftReturn(String reason) {
+        World.world.logger.info("[CRAFT_DEBUG] return: " + reason + " | " + this.craftDebugState());
+    }
+
     synchronized void craft(boolean isRepeat) {
-        if (!this.isCraft) return;
+        try {
+            this.logCraftDebug("craft enter isRepeat=" + isRepeat);
 
-        if (this.isMaging()) {
-            this.craftMaging1(isRepeat, 1);
-            return;
-        }
-
-        Map<Integer, Integer> items = new HashMap<>();
-        //on retire les items mis en ingr�dients
-        for (Entry<Integer, Integer> e : this.ingredients.entrySet()) {
-            if (!this.player.hasItemGuid(e.getKey())) {
-                SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
+            if (!this.isCraft) {
+                this.logCraftReturn("not a craft action");
+                return;
+            }
+            if (this.player == null) {
+                this.logCraftReturn("player is null");
                 return;
             }
 
-            GameObject obj = World.world.getGameObject(e.getKey());
+            JobStat SM = this.resolveJobStat();
 
-            if (obj == null) {
-                SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
-                return;
-            }
-            if (obj.getQuantity() < e.getValue()) {
-                SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
-                return;
-            }
-
-            int newQua = obj.getQuantity() - e.getValue();
-            if (newQua < 0) return;
-
-            if (newQua == 0) {
-                this.player.removeItem(e.getKey());
-                World.world.removeGameObject(e.getKey());
-                SocketManager.GAME_SEND_REMOVE_ITEM_PACKET(this.player, e.getKey());
-            } else {
-                obj.setQuantity(newQua);
-                SocketManager.GAME_SEND_OBJECT_QUANTITY_PACKET(this.player, obj);
-            }
-
-            items.put(obj.getTemplate().getId(), e.getValue());
-        }
-
-        boolean signed = false;
-
-        if (items.containsKey(7508)) {
-            signed = true;
-            items.remove(7508);
-        }
-
-        SocketManager.GAME_SEND_Ow_PACKET(this.player);
-
-        boolean isUnjobSkill = this.getJobStat() == null;
-
-        if (!isUnjobSkill) {
-            JobStat SM = this.player.getMetierBySkill(this.id);
-            int templateId = World.world.getObjectByIngredientForJob(SM.getTemplate().getListBySkill(this.id), items);
-            //Recette non existante ou pas adapt� au m�tier
-            if (templateId == -1 || !SM.getTemplate().canCraft(this.id, templateId)) {
-                if (Logging.USE_LOG)
-                    Logging.getInstance().write("Craft", this.player.getName() + " à crafter une recette inconnu : " + templateId  +")");
-                player.sendMessage("Undefined craft (" + templateId + "), ingredients : (please contact an admin)");
-                for(Entry<Integer, Integer> entry : ingredients.entrySet())
-                    player.sendMessage(entry.getKey() + " x" + entry.getValue());
-                SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
-                SocketManager.GAME_SEND_IO_PACKET_TO_MAP(this.player.getCurMap(), this.player.getId(), "-");
-                this.ingredients.clear();
+            if (this.isMaging()) {
+                if (SM == null) {
+                    SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
+                    this.logCraftReturn("maging skill without job stat");
+                    return;
+                }
+                this.logCraftDebug("craft delegates to craftMaging1");
+                this.craftMaging1(isRepeat, 1);
+                this.logCraftReturn("maging craft handled");
                 return;
             }
 
-            int chan = JobConstant.getChanceByNbrCaseByLvl(SM.get_lvl(), this.ingredients.size());
-            boolean success = chan >= Formulas.getRandomValue(0, 100);
-
-            if(chan == 99) {
-                success = chan * 2 >= Formulas.getRandomValue(0, 200);
+            Job unjob = null;
+            boolean isUnjobSkill = SM == null;
+            if (isUnjobSkill) {
+                unjob = World.world.getMetier(this.id);
+                if (unjob == null) {
+                    SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
+                    this.logCraftReturn("unjob branch but World.getMetier(skillId) is null");
+                    return;
+                }
             }
-            if(SM.get_lvl() == 100)
-                success = true;
+            this.logCraftDebug("craft branch selected isUnjobSkill=" + isUnjobSkill);
 
-            switch (this.id) {
-                case 109:
+            Map<Integer, Integer> items = new HashMap<>();
+            //on retire les items mis en ingredients
+            for (Entry<Integer, Integer> e : this.ingredients.entrySet()) {
+                if (!this.player.hasItemGuid(e.getKey())) {
+                    SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
+                    this.logCraftReturn("ingredient guid not owned: " + e.getKey());
+                    return;
+                }
+
+                GameObject obj = World.world.getGameObject(e.getKey());
+
+                if (obj == null) {
+                    SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
+                    this.logCraftReturn("ingredient game object is null: " + e.getKey());
+                    return;
+                }
+                if (obj.getQuantity() < e.getValue()) {
+                    SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
+                    this.logCraftReturn("ingredient quantity too low guid=" + e.getKey() + " need=" + e.getValue() + " have=" + obj.getQuantity());
+                    return;
+                }
+
+                int newQua = obj.getQuantity() - e.getValue();
+                if (newQua < 0) {
+                    this.logCraftReturn("negative new quantity guid=" + e.getKey() + " newQua=" + newQua);
+                    return;
+                }
+
+                if (newQua == 0) {
+                    this.logCraftDebug("before inventory remove guid=" + e.getKey() + " (no OQ)");
+                    this.player.removeItem(e.getKey());
+                    World.world.removeGameObject(e.getKey());
+                    SocketManager.GAME_SEND_REMOVE_ITEM_PACKET(this.player, e.getKey());
+                    this.logCraftDebug("after inventory remove guid=" + e.getKey() + " (no OQ)");
+                } else {
+                    this.logCraftDebug("before OQ guid=" + obj.getGuid() + " old=" + obj.getQuantity() + " new=" + newQua);
+                    obj.setQuantity(newQua);
+                    SocketManager.GAME_SEND_OBJECT_QUANTITY_PACKET(this.player, obj);
+                    this.logCraftDebug("after OQ guid=" + obj.getGuid() + " sentQuantity=" + obj.getQuantity());
+                }
+
+                // Add quantities when the same template is spread across several GUIDs
+                items.merge(obj.getTemplate().getId(), e.getValue(), Integer::sum);
+            }
+
+            boolean signed = false;
+
+            if (items.containsKey(7508)) {
+                signed = true;
+                items.remove(7508);
+            }
+
+            this.logCraftDebug("before Ow");
+            SocketManager.GAME_SEND_Ow_PACKET(this.player);
+            this.logCraftDebug("after Ow");
+
+            if (!isUnjobSkill) {
+                this.logCraftDebug("before recipe resolution (job craft)");
+                int templateId = World.world.getObjectByIngredientForJob(SM.getTemplate().getListBySkill(this.id), items);
+
+                if (templateId == -1 || !SM.getTemplate().canCraft(this.id, templateId)) {
+                    if (Logging.USE_LOG)
+                        Logging.getInstance().write("Craft", this.player.getName() + " a crafter une recette inconnue : " + templateId + ")");
+                    player.sendMessage("Undefined craft (" + templateId + "), ingredients : (please contact an admin)");
+                    for (Entry<Integer, Integer> entry : ingredients.entrySet())
+                        player.sendMessage(entry.getKey() + " x" + entry.getValue());
+                    SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
+                    SocketManager.GAME_SEND_IO_PACKET_TO_MAP(this.player.getCurMap(), this.player.getId(), "-");
+                    this.ingredients.clear();
+                    this.logCraftReturn("recipe not found or not allowed (job) templateId=" + templateId);
+                    return;
+                }
+
+                int chan = JobConstant.getChanceByNbrCaseByLvl(SM.get_lvl(), this.ingredients.size());
+                boolean success = chan >= Formulas.getRandomValue(0, 100);
+
+                if (chan == 99) {
+                    success = chan * 2 >= Formulas.getRandomValue(0, 200);
+                }
+                if (SM.get_lvl() == 100)
                     success = true;
-                    break;
-            }
 
-            if (Logging.USE_LOG)
-                Logging.getInstance().write("Craft", this.player.getName() + " à crafter avec " + (success ? "SUCCES" : "ECHEC") + " l'item " + templateId + " (" + World.world.getObjTemplate(templateId).getName() + ")");
-            if (!success) {
-                SocketManager.GAME_SEND_Ec_PACKET(this.player, "EF");
-                SocketManager.GAME_SEND_IO_PACKET_TO_MAP(this.player.getCurMap(), this.player.getId(), "-" + templateId);
-                SocketManager.GAME_SEND_Im_PACKET(this.player, "0118");
+                switch (this.id) {
+                    case 109:
+                        success = true;
+                        break;
+                }
+
+                if (Logging.USE_LOG)
+                    Logging.getInstance().write("Craft", this.player.getName() + " a crafté avec " + (success ? "SUCCES" : "ECHEC") + " l'item " + templateId + " (" + World.world.getObjTemplate(templateId).getName() + ")");
+                if (!success) {
+                    SocketManager.GAME_SEND_Ec_PACKET(this.player, "EF");
+                    SocketManager.GAME_SEND_IO_PACKET_TO_MAP(this.player.getCurMap(), this.player.getId(), "-" + templateId);
+                    SocketManager.GAME_SEND_Im_PACKET(this.player, "0118");
+                } else {
+                    this.logCraftDebug("before add crafted object (job craft) templateId=" + templateId);
+                    GameObject newObj = World.world.getObjTemplate(templateId).createNewItemWithoutDuplication(this.player.getItems().values(), 1, false);
+                    if (newObj != null) {
+                        if (this.player.getItems().get(newObj.getGuid()) == null) {
+                            if (this.player.addItem(newObj, true, false))
+                                World.world.addGameObject(newObj);
+                        } else {
+                            SocketManager.GAME_SEND_UPDATE_OBJECT_DISPLAY_PACKET(this.player, newObj);
+                        }
+                        this.logCraftDebug("before Ow (crafted item added)");
+                        SocketManager.GAME_SEND_Ow_PACKET(this.player);
+                        this.logCraftDebug("after Ow (crafted item added)");
+                        if (signed) newObj.addTxtStat(988, this.player.getName());
+                        SocketManager.GAME_SEND_Em_PACKET(this.player, "KO+" + newObj.getGuid() + "|1|" + templateId + "|" + newObj.encodeStats().replace(";", "#"));
+                        SocketManager.GAME_SEND_Ec_PACKET(this.player, "K;" + templateId);
+                        SocketManager.GAME_SEND_IO_PACKET_TO_MAP(this.player.getCurMap(), this.player.getId(), "+" + templateId);
+                    } else {
+                        this.logCraftDebug("crafted object is null templateId=" + templateId);
+                    }
+                }
+
+                int winXP = 0;
+                if (success)
+                    winXP = Formulas.calculXpWinCraft(SM.get_lvl(), this.ingredients.size()) * Config.rateJob;
+                else if (!SM.getTemplate().isMaging())
+                    winXP = Formulas.calculXpWinCraft(SM.get_lvl(), this.ingredients.size()) * Config.rateJob;
+
+                if (winXP > 0) {
+                    SM.addXp(this.player, winXP);
+                    ArrayList<JobStat> SMs = new ArrayList<>();
+                    SMs.add(SM);
+                    SocketManager.GAME_SEND_JX_PACKET(this.player, SMs);
+                }
             } else {
+                this.logCraftDebug("before recipe resolution (unjob craft)");
+                int templateId = World.world.getObjectByIngredientForJob(unjob.getListBySkill(this.id), items);
+
+                if (templateId == -1 || !unjob.canCraft(this.id, templateId)) {
+                    SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
+                    SocketManager.GAME_SEND_IO_PACKET_TO_MAP(this.player.getCurMap(), this.player.getId(), "-");
+                    this.ingredients.clear();
+                    this.logCraftReturn("recipe not found or not allowed (unjob) templateId=" + templateId);
+                    return;
+                }
+
+                this.logCraftDebug("before add crafted object (unjob craft) templateId=" + templateId);
                 GameObject newObj = World.world.getObjTemplate(templateId).createNewItemWithoutDuplication(this.player.getItems().values(), 1, false);
-                if(newObj != null) {
+
+                if (newObj != null) {
                     if (this.player.getItems().get(newObj.getGuid()) == null) {
                         if (this.player.addItem(newObj, true, false))
                             World.world.addGameObject(newObj);
                     } else {
                         SocketManager.GAME_SEND_UPDATE_OBJECT_DISPLAY_PACKET(this.player, newObj);
                     }
-                    SocketManager.GAME_SEND_Ow_PACKET(this.player);
+
                     if (signed) newObj.addTxtStat(988, this.player.getName());
+
+                    this.logCraftDebug("before Ow (unjob crafted item added)");
+                    SocketManager.GAME_SEND_Ow_PACKET(this.player);
+                    this.logCraftDebug("after Ow (unjob crafted item added)");
                     SocketManager.GAME_SEND_Em_PACKET(this.player, "KO+" + newObj.getGuid() + "|1|" + templateId + "|" + newObj.encodeStats().replace(";", "#"));
                     SocketManager.GAME_SEND_Ec_PACKET(this.player, "K;" + templateId);
                     SocketManager.GAME_SEND_IO_PACKET_TO_MAP(this.player.getCurMap(), this.player.getId(), "+" + templateId);
-                }
-            }
-
-            int winXP = 0;
-            if (success)
-                winXP = Formulas.calculXpWinCraft(SM.get_lvl(), this.ingredients.size()) * Config.rateJob;
-            else if (!SM.getTemplate().isMaging())
-                winXP = Formulas.calculXpWinCraft(SM.get_lvl(), this.ingredients.size()) * Config.rateJob;
-
-            if (winXP > 0) {
-                SM.addXp(this.player, winXP);
-                ArrayList<JobStat> SMs = new ArrayList<>();
-                SMs.add(SM);
-                SocketManager.GAME_SEND_JX_PACKET(this.player, SMs);
-            }
-        } else {
-            int templateId = World.world.getObjectByIngredientForJob(World.world.getMetier(this.id).getListBySkill(this.id), items);
-
-            if (templateId == -1 || !World.world.getMetier(this.id).canCraft(this.id, templateId)) {
-                SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
-                SocketManager.GAME_SEND_IO_PACKET_TO_MAP(this.player.getCurMap(), this.player.getId(), "-");
-                this.ingredients.clear();
-                return;
-            }
-
-            GameObject newObj = World.world.getObjTemplate(templateId).createNewItemWithoutDuplication(this.player.getItems().values(), 1, false);
-
-            if(newObj != null) {
-                if (this.player.getItems().get(newObj.getGuid()) == null) {
-                    if (this.player.addItem(newObj, true, false))
-                        World.world.addGameObject(newObj);
                 } else {
-                    SocketManager.GAME_SEND_UPDATE_OBJECT_DISPLAY_PACKET(this.player, newObj);
+                    this.logCraftDebug("crafted object is null templateId=" + templateId + " (unjob)");
                 }
-
-                if (signed) newObj.addTxtStat(988, this.player.getName());
-
-                SocketManager.GAME_SEND_Ow_PACKET(this.player);
-                SocketManager.GAME_SEND_Em_PACKET(this.player, "KO+" + newObj.getGuid() + "|1|" + templateId + "|" + newObj.encodeStats().replace(";", "#"));
-                SocketManager.GAME_SEND_Ec_PACKET(this.player, "K;" + templateId);
-                SocketManager.GAME_SEND_IO_PACKET_TO_MAP(this.player.getCurMap(), this.player.getId(), "+" + templateId);
             }
-        }
-        this.lastCraft.clear();
-        this.lastCraft.putAll(this.ingredients);
-        this.ingredients.clear();
+            this.lastCraft.clear();
+            this.lastCraft.putAll(this.ingredients);
+            this.ingredients.clear();
 
-        if(!isRepeat) {
-            this.oldJobCraft = this.jobCraft;
-            this.jobCraft = null;
+            if (!isRepeat) {
+                this.oldJobCraft = this.jobCraft;
+                this.jobCraft = null;
+            }
+            this.logCraftDebug("craft exit");
+        } catch (Throwable t) {
+            World.world.logger.error("[CRAFT_DEBUG] craft exception | " + this.craftDebugState(), t);
+            if (this.player != null) {
+                SocketManager.GAME_SEND_Ec_PACKET(this.player, "EI");
+                if (this.player.getCurMap() != null) {
+                    SocketManager.GAME_SEND_IO_PACKET_TO_MAP(this.player.getCurMap(), this.player.getId(), "-");
+                }
+            }
+            this.ingredients.clear();
+            this.logCraftReturn("exception path");
         }
     }
 

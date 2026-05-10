@@ -3766,8 +3766,23 @@ public class Player implements Scripted<SPlayer>, Actor {
     }
 
     public void useCraftSkill(int skillId, int ingredientsCount) {
+        JobStat jobStat = getMetierBySkill(skillId);
+        if (jobStat == null) {
+            World.world.logger.info("[CRAFT_DEBUG_ERROR] useCraftSkill return: no job stat for skillId=" + skillId + ", player=" + this.getName() + "(" + this.getId() + ")");
+            return;
+        }
+
+        JobAction jobAction = jobStat.getJobActionBySkill(skillId);
+        if (jobAction == null || !jobAction.isCraft()) {
+            World.world.logger.info("[CRAFT_DEBUG_ERROR] useCraftSkill return: invalid jobAction for skillId=" + skillId + ", player=" + this.getName() + "(" + this.getId() + ")");
+            return;
+        }
+
+        jobAction.resetCraft();
+        jobAction.bindCraftContext(this, jobStat);
+
         setAway(true);
-        setExchangeAction(new ExchangeAction<>(ExchangeAction.CRAFTING, skillId));
+        setExchangeAction(new ExchangeAction<>(ExchangeAction.CRAFTING, jobAction));
 
         SocketManager.GAME_SEND_ECK_PACKET(this, 3, ingredientsCount + ";" + skillId);
     }

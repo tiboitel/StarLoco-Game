@@ -1708,8 +1708,12 @@ public class GameClient {
         Object value = exchangeAction.getValue();
 
         if (exchangeAction.getType() == ExchangeAction.CRAFTING && value instanceof JobAction) {
-            if (((JobAction) value).isCraft()) {
-                ((JobAction) value).startCraft(this.player);
+            JobAction jobAction = (JobAction) value;
+            JobStat jobStat = this.player.getMetierBySkill(jobAction.getId());
+            World.world.logger.info("[CRAFT_DEBUG] ready EK enter player=" + this.player.getName() + "(" + this.player.getId() + "), skillId=" + jobAction.getId() + ", jobCraftExists=" + (jobAction.getJobCraft() != null) + ", jobStatNull=" + (jobStat == null));
+            jobAction.bindCraftContext(this.player, jobStat);
+            if (jobAction.isCraft() && jobAction.getJobCraft() == null) {
+                jobAction.startCraft(this.player);
             }
             return;
         }
@@ -2355,63 +2359,126 @@ public class GameClient {
                 break;
 
             case ExchangeAction.CRAFTING:
-                int skillID = (Integer) this.player.getExchangeAction().getValue();
+                //contrôle pour vérifier que l'on est bien entrain de faire une action de métier
+                if (!(this.player.getExchangeAction().getValue() instanceof JobAction))
+                    return; //si c'est pas le cas, on arrête tout et on ne renvoie rien
 
+                //contrôle ok, on continue
+
+                //on récupère l'action en cours
+                JobAction jobAction = (JobAction) this.player.getExchangeAction().getValue();
+
+                //on affecte le joueur et le job stat à l'action en cours
+                JobStat jobStat = this.player.getMetierBySkill(jobAction.getId());
+                jobAction.bindCraftContext(this.player, jobStat);
+
+                //on traite les différents contenus échangés en regardant à l'index 2 du paquet réseau reçu
+                // le paquet ressemble à quelque chose comme : EMO+46|1
                 switch(packet.charAt(2)) {
+
+                    //le joueur souhaite échanger un objet (depot / retrait de ressource)
                     case 'O':
+                        //on vérifie qu'il y ait bien un métier derrière l'action en cours
+                        if (jobAction.getJobCraft() != null)
+                            break;
+
+                        //on ajoute des points-virgule devant les opérateurs d'échange (ajouter / retirer X objets)
+                        packet = packet.replace("-", ";-").replace("+", ";+").substring(4);
+
+                        //on sépare les opérateurs d'échange et pour chacun d'eux :
+                        for (String part : packet.split(";")) {
+                            // si pas de contenu, on continue
+                            if (part.isEmpty())
+                                continue;
+
+                            //part vaut par exemple +46|1
+
+                            //si du contenu, on essaie de réaliser l'échange
+                            try {
+                                //on récupère le contenu du paquet (ce qu'on veut échanger, qui, ...)
+                                char sign = part.charAt(0);
+
+                                //infos vaut ['46','1']
+                                String[] infos = part.substring(1).split("\\|");
+
+                                //guid vaut 46
+                                int guid = Integer.parseInt(infos[0]);
+                                int quantity = 1;
+
+                                //si on a des infos, on applique la quantité indiquée dans le paquet
+                                if (infos.length > 1)
+                                    quantity = Integer.parseInt(infos[1]);
+
+                                //si la quantité récupérée est négative, on arrête tout
+                                if (quantity <= 0)
+                                    return;
+
+                                //en cas d'ajout d'objet
+                                if (sign == '+') {
+                                    //on vérifie que l'objet existe dans l'inventaire du joueur
+                                    if (!this.player.hasItemGuid(guid))
+                                        return; //si non, on ne renvoie rien
+
+                                    //on récupère la stack d'item du joueur
+                                    GameObject object = this.player.getItems().get(guid);
+
+                                    //si on récupère rien ou si l'objet est un Obvijevan, on envoie le paquet BN (retour générique négatif ou neutre)
+                                    if (object == null || object.getObvijevanLook() != 0) {
+                                        this.player.send("BN");
+                                        return;
+                                    }
+
+                                    //si le joueur ne dispose pas de la quantité demandée, on déplace ce que le joueur a
+                                    // par ex: s'il demande le dépôt de 10 laines mais qu'il n'en possède que 4,
+                                    // seules 4 laines seront déplacées
+                                    if (object.getQuantity() < quantity)
+                                        quantity = object.getQuantity();
+
+                                    //on ajoute enfin l'ingrédient à la grille
+                                    jobAction.addIngredient(this.player, guid, quantity);
+                                } else if (sign == '-') {
+                                    //version flemme du code d'au-dessus, sans aucune vérification
+                                    jobAction.addIngredient(this.player, guid, -quantity);
+                                }
+
+                            // capture d'erreur générique
+                            } catch (Exception e) {
+                                World.world.logger.error("Error Craft move '" + packet + "' => " + e.getMessage());
+                                e.printStackTrace();
+                                return;
+                            }
+                        }
                         break;
+
+                    // le joueur souhaite Réaliser le craft
                     case 'R':
+                        try {
+                            //si on n'a pas encore de craft
+                            if (jobAction.getJobCraft() == null) {
+                                //si le joueur a déjà crafté quelque chose avant, on rapplique l'ancien craft
+                                if (jobAction.oldJobCraft != null) {
+                                    jobAction.setJobCraft(jobAction.oldJobCraft);
+                                //sinon on démarre le premier craft
+                                } else {
+                                    jobAction.startCraft(this.player);
+                                }
+                            }
+
+                            //si un craft est en cours, on applique l'action à réaliser
+                            if (jobAction.getJobCraft() != null)
+                                jobAction.getJobCraft().setAction(Integer.parseInt(packet.substring(3)));
+                        } catch (NumberFormatException e) {
+                            World.world.logger.error("Error Craft launch '" + packet + "' => " + e.getMessage());
+                            e.printStackTrace();
+                            return;
+                        }
                         break;
                     case 'r':
+                        if (jobAction.getJobCraft() != null) {
+                            jobAction.broken = true;
+                        }
                         break;
                 }
-
-//                if (packet.charAt(2) == 'O' && ((JobAction) this.player.getExchangeAction().getValue()).getJobCraft() == null) {
-//                    packet = packet.replace("-", ";-").replace("+", ";+").substring(4);
-//
-//                    for(String part : packet.split(";")) {
-//                        try {
-//                            char c = part.charAt(0);
-//                            String[] infos = part.substring(1).split("\\|");
-//                            int id = Integer.parseInt(infos[0]), quantity = 1;
-//                            try {
-//                                quantity = Integer.parseInt(infos[1]);
-//                            } catch (Exception ignored) {}
-//
-//                            if (quantity <= 0) return;
-//                            if (c == '+') {
-//                                if (!this.player.hasItemGuid(id))
-//                                    return;
-//
-//                                GameObject obj = this.player.getItems().get(id);
-//
-//                                if (obj == null || obj.getObvijevanLook() != 0) {
-//                                    player.send("BN");
-//                                    return;
-//                                }
-//                                if (obj.getQuantity() < quantity)
-//                                    quantity = obj.getQuantity();
-//
-//                                ((JobAction) this.player.getExchangeAction().getValue()).addIngredient(this.player, id, quantity);
-//                            } else if (c == '-') {
-//                                ((JobAction) this.player.getExchangeAction().getValue()).addIngredient(this.player, id, -quantity);
-//                            }
-//                        } catch(Exception e) {
-//                            e.printStackTrace();
-//                        }
-//                    }
-//                } else if (packet.charAt(2) == 'R') {
-//                    if (((JobAction) this.player.getExchangeAction().getValue()).getJobCraft() == null) {
-//                        ((JobAction) this.player.getExchangeAction().getValue()).setJobCraft(((JobAction) this.player.getExchangeAction().getValue()).oldJobCraft);
-//                    }
-//                    ((JobAction) this.player.getExchangeAction().getValue()).getJobCraft().setAction(Integer.parseInt(packet.substring(3)));
-//                } else if (packet.charAt(2) == 'r') {
-//                    if (this.player.getExchangeAction().getValue() != null) {
-//                        if (((JobAction) this.player.getExchangeAction().getValue()).getJobCraft() != null) {
-//                            ((JobAction) this.player.getExchangeAction().getValue()).broken = true;
-//                        }
-//                    }
-//                }
                 break;
 
             case ExchangeAction.IN_BANK:
@@ -3400,6 +3467,9 @@ public class GameClient {
                 }
                 break;
             case ExchangeAction.CRAFTING:
+                if (exchangeAction.getValue() instanceof JobAction) {
+                    ((JobAction) exchangeAction.getValue()).resetCraft();
+                }
                 player.send("EV");
                 player.setDoAction(false);
                 break;
