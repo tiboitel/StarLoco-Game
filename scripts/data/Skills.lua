@@ -65,7 +65,10 @@ end
 ---@param skillId number
 ---@param requirements SkillRequirements
 ---@param ingredientCountFn fun(p:Player):number
-function registerCraftSkill(skillId,  requirements, ingredientCountFn)
+function registerCraftSkill(skillId, requirements, ingredientCountFn)
+    if not ingredientCountFn then
+        ingredientCountFn = function() return 0 end
+    end
     SKILLS[skillId] = function(p, cellId)
         if not checkRequirements(p, requirements) then return end
 
