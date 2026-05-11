@@ -19,7 +19,7 @@ local gatherSkills = {
 }
 
 -- Empty fish
-registerCraftSkill(133, {jobID = jobID, toolIDs=toolIDs})
+registerCraftSkill(133, {jobID = jobID, toolIDs=toolIDs}, ingredientsForCraftJob(jobID))
 
 local successChanceForSkill = function(sk, p)
     -- Snapper

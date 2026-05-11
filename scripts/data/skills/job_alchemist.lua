@@ -14,4 +14,4 @@ local gatherSkills = {
 
 registerGatherJobSkills(jobID, {toolIDs=toolIDs}, gatherSkills)
 
-registerCraftSkill(23, {jobID = jobID, toolIDs=toolIDs})
+registerCraftSkill(23, {jobID = jobID, toolIDs=toolIDs}, ingredientsForCraftJob(jobID))
