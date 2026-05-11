@@ -209,7 +209,7 @@ function ingredientsForCraftJob(jobID)
 
         if lvl == 100 then return 9
         elseif lvl < 10 then return 2
-        else return lvl/20 + 4 end
+        else return math.floor(lvl / 20) + 4 end
     end
 end
 
